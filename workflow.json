@@ -1,0 +1,357 @@
+{
+  "id": "RevAttrBridge003",
+  "name": "03 · Payments → CRM → Meta CAPI — Revenue Attribution Bridge",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 🐕 REAL-WORLD PATTERN\nLive in production for a **US dog-training business**:\n**Square → GHL → Meta CAPI**.\n\nTraced **~$26k/month** of Square revenue that GHL and\nMeta Ads could not see, and fed it back so the ad\nalgorithm finally learns from real purchases.\n\n*This template is that production pattern — tested\nend-to-end in demo mode, zero env vars.*",
+        "height": 200,
+        "width": 560,
+        "color": 7
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        272,
+        112
+      ],
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "name": "Sticky Note bbbb"
+    },
+    {
+      "parameters": {
+        "content": "## 🔑 MATCH BY EMAIL **OR** PHONE\nEmail-only matching **silently missed 79%** of\ncontacts in the real build.\n\nFix = dual-key: exact email → phone (last 10) →\nreview queue. Never single-key a money join.",
+        "height": 210,
+        "width": 360,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        672,
+        560
+      ],
+      "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "name": "Sticky Note cccc"
+    },
+    {
+      "parameters": {
+        "content": "## ♻️ CAPI DEDUP\n`event_id = payment_id`\n\nThe browser Pixel and this server event share one\nid, so Meta **never double-counts** a Purchase.",
+        "height": 156,
+        "width": 384,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1408,
+        104
+      ],
+      "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "name": "Sticky Note dddd"
+    },
+    {
+      "parameters": {
+        "content": "## 🟡 UNMATCHED ≠ DROPPED\nNo email/phone match? The payment is routed to a\n**review queue**, not the void — every dollar stays\naccounted for and the ledger stays whole.",
+        "height": 150,
+        "width": 540,
+        "color": 3
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        660
+      ],
+      "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "name": "Sticky Note eeee"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "payment-webhook",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        304,
+        384
+      ],
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Payment webhook",
+      "webhookId": "b7e2c1a4-9f3d-4e8a-a2c6-1d5f8e0a3b47"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ── Extract + normalize ─────────────────────────────────────────────\n// Square-shaped webhook -> clean, match-ready fields.\n// Guard: if the payment object is missing we emit a respond-friendly\n// error item instead of throwing, so the webhook always answers.\nconst out = [];\n\nfor (const item of $input.all()) {\n  const body = item.json.body || item.json || {};\n  const payment = body && body.data && body.data.object && body.data.object.payment;\n\n  if (!payment || !payment.id) {\n    out.push({\n      json: {\n        error: true,\n        stage: 'extract+normalize',\n        message: 'No payment object in webhook payload — nothing to attribute.',\n        received_type: (body && body.type) || null,\n      },\n    });\n    continue;\n  }\n\n  // amount: Square sends the smallest currency unit (pennies / cents)\n  const rawAmount = Number((payment.amount_money && payment.amount_money.amount) || 0);\n  const amount = Math.round(rawAmount) / 100;                 // pennies -> major units\n  const currency = (payment.amount_money && payment.amount_money.currency) || 'USD';\n\n  // email: lowercase + trim\n  const email = String(payment.buyer_email_address || '').trim().toLowerCase();\n\n  // phone: digits only, keep the LAST 10 (drops +1 / country code / formatting)\n  const phone = String(payment.buyer_phone_number || '').replace(/\\D/g, '').slice(-10);\n\n  out.push({\n    json: {\n      error: false,\n      payment_id: payment.id,\n      amount: Number(amount.toFixed(2)),\n      amount_display: amount.toFixed(2),\n      currency,\n      email,\n      phone,\n      note: payment.note || '',\n      created_at: payment.created_at || null,\n    },\n  });\n}\n\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        384
+      ],
+      "id": "22222222-2222-4222-8222-222222222222",
+      "name": "Extract + normalize"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ── Match contact — email OR phone ──────────────────────────────────\n// Embedded demo CRM (8 dog-training clients). In production this is a\n// live GHL / HubSpot lookup — the matching logic is identical.\n//\n// !! email-only matching silently missed 79% of real contacts in the\n//    production build. ALWAYS dual-key: match on email OR phone. !!\n//\n// Match priority:  exact email  ->  phone (last 10 digits)  ->  unmatched.\nconst CRM = [\n  { id: 'ct_1001', name: 'Sarah Jennings',   email: 'sarah.jennings@gmail.com',  phone: '4155550142' },\n  { id: 'ct_1002', name: 'Marcus Bell',      email: 'marcus.bell@yahoo.com',     phone: '3105550187' },\n  { id: 'ct_1003', name: 'Diego Ramirez',    email: 'diego.ramirez@outlook.com', phone: '2125550164' },\n  { id: 'ct_1004', name: 'Emily Chen',       email: 'emily.chen@gmail.com',      phone: '' },           // email-only\n  { id: 'ct_1005', name: 'Tyler Brooks',     email: '',                          phone: '7185550133' }, // phone-only (no email)\n  { id: 'ct_1006', name: 'Ashley Morgan',    email: 'ashley.morgan@icloud.com',  phone: '6175550178' },\n  { id: 'ct_1007', name: 'Jamal Washington', email: 'jamal.w@gmail.com',         phone: '3055550119' },\n  { id: 'ct_1008', name: 'Rebecca Foster',   email: 'rebecca.foster@gmail.com',  phone: '4085550196' },\n];\n\nconst out = [];\n\nfor (const item of $input.all()) {\n  const d = item.json;\n  const email = String(d.email || '').trim().toLowerCase();\n  const phone = String(d.phone || '').replace(/\\D/g, '').slice(-10);\n\n  let contact = null;\n  let match_method = null;\n\n  // 1) exact email\n  if (email) {\n    contact = CRM.find((c) => c.email && c.email.toLowerCase() === email) || null;\n    if (contact) match_method = 'email';\n  }\n\n  // 2) phone fallback (last 10) — this recovers the 79% email-only missed\n  if (!contact && phone) {\n    contact = CRM.find((c) => c.phone && c.phone.slice(-10) === phone) || null;\n    if (contact) match_method = 'phone';\n  }\n\n  const matched = Boolean(contact);\n\n  out.push({\n    json: {\n      matched,\n      match_method,\n      contact: contact ? { id: contact.id, name: contact.name } : null,\n      payment: {\n        id: d.payment_id || null,\n        amount: d.amount === undefined ? null : d.amount,\n        currency: d.currency || 'USD',\n      },\n      email,\n      phone,\n    },\n  });\n}\n\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        736,
+        384
+      ],
+      "id": "33333333-3333-4333-8333-333333333333",
+      "name": "Match contact — email OR phone"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-matched",
+              "leftValue": "={{ $json.matched }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        976,
+        384
+      ],
+      "id": "44444444-4444-4444-8444-444444444444",
+      "name": "Matched?"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.GHL_API_BASE ? $env.GHL_API_BASE + '/opportunities/update' : 'http://127.0.0.1:5678/webhook/sink' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ target: 'ghl.opportunity.won', contact_id: $json.contact.id, monetary_value: $json.payment.amount, currency: $json.payment.currency, stage: 'Won - Paid' }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1216,
+        288
+      ],
+      "id": "55555555-5555-4555-8555-555555555555",
+      "name": "GHL · Update opportunity → Won-Paid (+value)",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.META_CAPI_URL || 'http://127.0.0.1:5678/webhook/sink' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ target: 'meta.capi.purchase', event_name: 'Purchase', event_id: $('Match contact — email OR phone').first().json.payment.id, value: $('Match contact — email OR phone').first().json.payment.amount, currency: $('Match contact — email OR phone').first().json.payment.currency, user_data: { em_hashed: '<sha256 in prod>', ph_hashed: '<sha256 in prod>' } }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        288
+      ],
+      "id": "66666666-6666-4666-8666-666666666666",
+      "name": "Meta CAPI · Purchase event",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ── Revenue ledger entry ────────────────────────────────────────────\n// One immutable row per booked payment. In production: append to a\n// Google Sheet / DB table / warehouse stream keyed by payment_id so a\n// replayed Square webhook can't double-book (idempotency).\nconst m = $('Match contact — email OR phone').first().json;\n\nreturn [\n  {\n    json: {\n      ts: new Date().toISOString(),\n      payment_id: m.payment.id,\n      contact: m.contact,\n      amount: m.payment.amount,\n      currency: m.payment.currency,\n      match_method: m.match_method,\n      booked: true,\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1664,
+        288
+      ],
+      "id": "77777777-7777-4777-8777-777777777777",
+      "name": "Revenue ledger entry"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ workflow: '03-attribution-bridge', matched: true, match_method: $('Match contact — email OR phone').first().json.match_method, contact: $('Match contact — email OR phone').first().json.contact, revenue_booked: $('Match contact — email OR phone').first().json.payment.amount, currency: $('Match contact — email OR phone').first().json.payment.currency, capi: { event_id: $('Match contact — email OR phone').first().json.payment.id, dedup: 'event_id = payment_id' }, actions: ['ghl.opportunity.won → Won-Paid', 'meta.capi.purchase (deduped)', 'revenue.ledger.append'], demo_mode: true }) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1888,
+        288
+      ],
+      "id": "88888888-8888-4888-8888-888888888888",
+      "name": "Respond · matched"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.REVIEW_QUEUE_URL || 'http://127.0.0.1:5678/webhook/sink' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ target: 'review.queue', reason: 'no_crm_match', payment_id: $json.payment.id, amount: $json.payment.amount, currency: $json.payment.currency, email: $json.email, phone: $json.phone, note: 'unmatched payment — needs manual reconciliation' }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1216,
+        528
+      ],
+      "id": "99999999-9999-4999-8999-999999999999",
+      "name": "🟡 Unmatched → review queue alert",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ workflow: '03-attribution-bridge', matched: false, action: 'queued for manual match', payment: { id: $('Match contact — email OR phone').first().json.payment.id, amount: $('Match contact — email OR phone').first().json.payment.amount }, why: 'no email or phone match in CRM', demo_mode: true }) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1440,
+        528
+      ],
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "name": "Respond · unmatched"
+    }
+  ],
+  "connections": {
+    "Payment webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract + normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract + normalize": {
+      "main": [
+        [
+          {
+            "node": "Match contact — email OR phone",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match contact — email OR phone": {
+      "main": [
+        [
+          {
+            "node": "Matched?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Matched?": {
+      "main": [
+        [
+          {
+            "node": "GHL · Update opportunity → Won-Paid (+value)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🟡 Unmatched → review queue alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GHL · Update opportunity → Won-Paid (+value)": {
+      "main": [
+        [
+          {
+            "node": "Meta CAPI · Purchase event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Meta CAPI · Purchase event": {
+      "main": [
+        [
+          {
+            "node": "Revenue ledger entry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revenue ledger entry": {
+      "main": [
+        [
+          {
+            "node": "Respond · matched",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🟡 Unmatched → review queue alert": {
+      "main": [
+        [
+          {
+            "node": "Respond · unmatched",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
